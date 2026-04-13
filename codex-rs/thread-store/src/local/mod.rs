@@ -141,10 +141,11 @@ impl LocalThreadStore {
             "local_thread_store_find_path",
         )
         .await
-            && path.exists() {
-                let archived = path.starts_with(self.archived_root());
-                return Ok((path, archived));
-            }
+            && path.exists()
+        {
+            let archived = path.starts_with(self.archived_root());
+            return Ok((path, archived));
+        }
 
         match find_thread_path_by_id_str(&self.config.codex_home, &thread_id.to_string()).await {
             Ok(Some(path)) => return Ok((path, false)),
