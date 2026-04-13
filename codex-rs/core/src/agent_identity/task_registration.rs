@@ -66,11 +66,9 @@ impl AgentIdentityManager {
         };
 
         let client = create_client();
-        let url = agent_task_registration_url(
-            &self.agent_identity_base_url,
-            &stored_identity.agent_runtime_id,
-        );
-        let human_biscuit = self.mint_human_biscuit(&binding).await?;
+        let url =
+            agent_task_registration_url(&self.chatgpt_base_url, &stored_identity.agent_runtime_id);
+        let human_biscuit = self.mint_human_biscuit(&binding, &url).await?;
         let response = client
             .post(&url)
             .header("X-OpenAI-Authorization", human_biscuit)
@@ -159,8 +157,8 @@ fn curve25519_secret_key_from_signing_key(signing_key: &SigningKey) -> Curve2551
     Curve25519SecretKey::from(secret_key)
 }
 
-fn agent_task_registration_url(agent_identity_base_url: &str, agent_runtime_id: &str) -> String {
-    let trimmed = agent_identity_base_url.trim_end_matches('/');
+fn agent_task_registration_url(chatgpt_base_url: &str, agent_runtime_id: &str) -> String {
+    let trimmed = chatgpt_base_url.trim_end_matches('/');
     format!("{trimmed}/v1/agent/{agent_runtime_id}/task/register")
 }
 
@@ -232,7 +230,8 @@ mod tests {
     #[tokio::test]
     async fn register_task_registers_and_decrypts_plaintext_task_id() {
         let server = MockServer::start().await;
-        mount_human_biscuit(&server).await;
+        let chatgpt_base_url = server.uri();
+        mount_human_biscuit(&server, &chatgpt_base_url, "agent-123").await;
         let tempdir = tempfile::tempdir().expect("tempdir");
         let keyring_store = Arc::new(MockKeyringStore::default());
         let secrets_manager = SecretsManager::new_with_keyring_store(
@@ -245,7 +244,7 @@ mod tests {
         let manager = AgentIdentityManager::new_for_tests(
             auth_manager,
             /*feature_enabled*/ true,
-            server.uri(),
+            chatgpt_base_url,
             SessionSource::Cli,
             secrets_manager.clone(),
         );
@@ -284,9 +283,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_task_uses_agent_identity_base_url() {
+    async fn register_task_uses_chatgpt_base_url() {
         let server = MockServer::start().await;
-        mount_human_biscuit(&server).await;
+        let chatgpt_base_url = format!("{}/backend-api", server.uri());
+        mount_human_biscuit(&server, &chatgpt_base_url, "agent-fallback").await;
         let tempdir = tempfile::tempdir().expect("tempdir");
         let keyring_store = Arc::new(MockKeyringStore::default());
         let secrets_manager = SecretsManager::new_with_keyring_store(
@@ -299,7 +299,7 @@ mod tests {
         let manager = AgentIdentityManager::new_for_tests(
             auth_manager,
             /*feature_enabled*/ true,
-            server.uri(),
+            chatgpt_base_url,
             SessionSource::Cli,
             secrets_manager.clone(),
         );
@@ -309,7 +309,7 @@ mod tests {
             .expect("task ciphertext");
 
         Mock::given(method("POST"))
-            .and(path("/v1/agent/agent-fallback/task/register"))
+            .and(path("/backend-api/v1/agent/agent-fallback/task/register"))
             .and(header("x-openai-authorization", "human-biscuit"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "encrypted_task_id": encrypted_task_id,
@@ -331,7 +331,8 @@ mod tests {
     #[tokio::test]
     async fn register_task_for_binding_keeps_one_auth_snapshot() {
         let server = MockServer::start().await;
-        mount_human_biscuit(&server).await;
+        let chatgpt_base_url = server.uri();
+        mount_human_biscuit(&server, &chatgpt_base_url, "agent-123").await;
         let tempdir = tempfile::tempdir().expect("tempdir");
         let keyring_store = Arc::new(MockKeyringStore::default());
         let secrets_manager = SecretsManager::new_with_keyring_store(
@@ -344,7 +345,7 @@ mod tests {
         let manager = AgentIdentityManager::new_for_tests(
             auth_manager,
             /*feature_enabled*/ true,
-            server.uri(),
+            chatgpt_base_url,
             SessionSource::Cli,
             secrets_manager.clone(),
         );
@@ -417,12 +418,22 @@ mod tests {
         assert!(!manager.task_matches_current_binding(&task).await);
     }
 
-    async fn mount_human_biscuit(server: &MockServer) {
+    async fn mount_human_biscuit(
+        server: &MockServer,
+        chatgpt_base_url: &str,
+        agent_runtime_id: &str,
+    ) {
+        let biscuit_url = agent_identity_biscuit_url(chatgpt_base_url);
+        let biscuit_path = reqwest::Url::parse(&biscuit_url)
+            .expect("biscuit URL parses")
+            .path()
+            .to_string();
+        let target_url = agent_task_registration_url(chatgpt_base_url, agent_runtime_id);
         Mock::given(method("GET"))
-            .and(path("/authenticate_app_v2"))
+            .and(path(biscuit_path))
             .and(header("authorization", "Bearer access-token-account-123"))
             .and(header("x-original-method", "GET"))
-            .and(header("x-original-url", AGENT_IDENTITY_BISCUIT_TARGET_URL))
+            .and(header("x-original-url", target_url))
             .respond_with(
                 ResponseTemplate::new(200).insert_header("x-openai-authorization", "human-biscuit"),
             )
