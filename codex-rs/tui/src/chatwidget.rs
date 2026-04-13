@@ -5925,7 +5925,13 @@ impl ChatWidget {
                 self.exit_review_mode_after_item();
             }
             ThreadItem::ContextCompaction { .. } => {
-                self.on_context_compacted();
+                self.flush_answer_stream_with_separator();
+                self.handle_stream_finished();
+                self.add_to_history(history_cell::new_info_event(
+                    "Context compacted".to_owned(),
+                    /*hint*/ None,
+                ));
+                self.request_redraw();
             }
             ThreadItem::HookPrompt { .. } => {}
             ThreadItem::CollabAgentToolCall {
