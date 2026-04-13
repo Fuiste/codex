@@ -2490,6 +2490,7 @@ impl CodexMessageProcessor {
                 .collect()
         };
         let core_dynamic_tool_count = core_dynamic_tools.len();
+        let config_for_thread_snapshot = config.clone();
 
         match listener_task_context
             .thread_manager
@@ -2541,11 +2542,14 @@ impl CodexMessageProcessor {
                         otel.name = "app_server.thread_start.config_snapshot",
                     ))
                     .await;
-                let mut thread = build_thread_from_snapshot(
+                let mut thread = build_thread_from_snapshot_with_git_info(
+                    &config_for_thread_snapshot,
                     thread_id,
                     &config_snapshot,
                     session_configured.rollout_path.clone(),
-                );
+                    session_configured.rollout_path.as_deref(),
+                )
+                .await;
 
                 // Auto-attach a thread listener when starting a thread.
                 Self::log_listener_attach_result(
@@ -3920,7 +3924,14 @@ impl CodexMessageProcessor {
             if include_turns {
                 rollout_path = loaded_rollout_path.clone();
             }
-            build_thread_from_snapshot(thread_uuid, &config_snapshot, loaded_rollout_path)
+            build_thread_from_snapshot_with_git_info(
+                &self.config,
+                thread_uuid,
+                &config_snapshot,
+                loaded_rollout_path.clone(),
+                loaded_rollout_path.as_deref(),
+            )
+            .await
         };
         if thread.forked_from_id.is_none()
             && let Some(rollout_path) = rollout_path.as_ref()
@@ -4018,8 +4029,15 @@ impl CodexMessageProcessor {
     ) {
         if let Ok(thread) = self.thread_manager.get_thread(thread_id).await {
             let config_snapshot = thread.config_snapshot().await;
-            let loaded_thread =
-                build_thread_from_snapshot(thread_id, &config_snapshot, thread.rollout_path());
+            let rollout_path = thread.rollout_path();
+            let loaded_thread = build_thread_from_snapshot_with_git_info(
+                &self.config,
+                thread_id,
+                &config_snapshot,
+                rollout_path.clone(),
+                rollout_path.as_deref(),
+            )
+            .await;
             self.thread_watch_manager.upsert_thread(loaded_thread).await;
         }
 
@@ -4554,11 +4572,14 @@ impl CodexMessageProcessor {
             }
             InitialHistory::Forked(items) => {
                 let config_snapshot = thread.config_snapshot().await;
-                let mut thread = build_thread_from_snapshot(
+                let mut thread = build_thread_from_snapshot_with_git_info(
+                    &self.config,
                     thread_id,
                     &config_snapshot,
                     Some(rollout_path.into()),
-                );
+                    Some(rollout_path),
+                )
+                .await;
                 thread.preview = preview_from_rollout_items(items);
                 Ok(thread)
             }
@@ -4779,6 +4800,15 @@ impl CodexMessageProcessor {
                     let mut thread = summary_to_thread(summary);
                     thread.forked_from_id =
                         forked_from_id_from_rollout(fork_rollout_path.as_path()).await;
+                    if thread.git_info.is_none() {
+                        thread.git_info = best_available_thread_git_info(
+                            &self.config,
+                            thread_id,
+                            Some(rollout_path.as_path()),
+                            fallback_model_provider.as_str(),
+                        )
+                        .await;
+                    }
                     thread
                 }
                 Err(err) => {
@@ -4796,8 +4826,14 @@ impl CodexMessageProcessor {
         } else {
             let config_snapshot = forked_thread.config_snapshot().await;
             // forked thread names do not inherit the source thread name
-            let mut thread =
-                build_thread_from_snapshot(thread_id, &config_snapshot, /*path*/ None);
+            let mut thread = build_thread_from_snapshot_with_git_info(
+                &self.config,
+                thread_id,
+                &config_snapshot,
+                /*path*/ None,
+                Some(rollout_path.as_path()),
+            )
+            .await;
             let history_items = match read_rollout_items_from_rollout(rollout_path.as_path()).await
             {
                 Ok(items) => items,
@@ -9476,6 +9512,58 @@ fn merge_mutable_thread_metadata(thread: &mut Thread, persisted_thread: Thread) 
     thread.git_info = persisted_thread.git_info;
 }
 
+fn map_conversation_git_info(git_info: ConversationGitInfo) -> ApiGitInfo {
+    ApiGitInfo {
+        sha: git_info.sha,
+        branch: git_info.branch,
+        origin_url: git_info.origin_url,
+    }
+}
+
+fn map_optional_conversation_git_info(git_info: Option<ConversationGitInfo>) -> Option<ApiGitInfo> {
+    git_info.map(map_conversation_git_info)
+}
+
+async fn best_available_thread_git_info(
+    config: &Config,
+    thread_id: ThreadId,
+    rollout_path: Option<&Path>,
+    fallback_provider: &str,
+) -> Option<ApiGitInfo> {
+    if let Some(summary) = read_summary_from_state_db_by_thread_id(config, thread_id).await {
+        let git_info = map_optional_conversation_git_info(summary.git_info);
+        if git_info.is_some() {
+            return git_info;
+        }
+    }
+
+    if let Some(rollout_path) = rollout_path
+        && let Ok(summary) = read_summary_from_rollout(rollout_path, fallback_provider).await
+    {
+        return map_optional_conversation_git_info(summary.git_info);
+    }
+
+    None
+}
+
+async fn build_thread_from_snapshot_with_git_info(
+    config: &Config,
+    thread_id: ThreadId,
+    config_snapshot: &ThreadConfigSnapshot,
+    path: Option<PathBuf>,
+    git_info_rollout_path: Option<&Path>,
+) -> Thread {
+    let mut thread = build_thread_from_snapshot(thread_id, config_snapshot, path);
+    thread.git_info = best_available_thread_git_info(
+        config,
+        thread_id,
+        git_info_rollout_path,
+        config_snapshot.model_provider_id.as_str(),
+    )
+    .await;
+    thread
+}
+
 fn preview_from_rollout_items(items: &[RolloutItem]) -> String {
     items
         .iter()
@@ -9587,11 +9675,7 @@ pub(crate) fn summary_to_thread(summary: ConversationSummary) -> Thread {
 
     let created_at = parse_datetime(timestamp.as_deref());
     let updated_at = parse_datetime(updated_at.as_deref()).or(created_at);
-    let git_info = git_info.map(|info| ApiGitInfo {
-        sha: info.sha,
-        branch: info.branch,
-        origin_url: info.origin_url,
-    });
+    let git_info = map_optional_conversation_git_info(git_info);
 
     Thread {
         id: conversation_id.to_string(),
