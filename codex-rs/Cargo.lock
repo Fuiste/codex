@@ -2099,6 +2099,7 @@ dependencies = [
  "base64 0.22.1",
  "codex-app-server-protocol",
  "codex-config",
+ "codex-linux-sandbox",
  "codex-protocol",
  "codex-sandboxing",
  "codex-utils-absolute-path",

@@ -25,10 +25,13 @@ use tempfile::TempDir;
 use test_case::test_case;
 
 use common::exec_server::ExecServerHarness;
+use common::exec_server::TestCodexHelperPaths;
 use common::exec_server::exec_server;
+use common::exec_server::test_codex_helper_paths;
 
 struct FileSystemContext {
     file_system: Arc<dyn ExecutorFileSystem>,
+    _helper_paths: Option<TestCodexHelperPaths>,
     _server: Option<ExecServerHarness>,
 }
 
@@ -38,18 +41,18 @@ async fn create_file_system_context(use_remote: bool) -> Result<FileSystemContex
         let environment = Environment::create(Some(server.websocket_url().to_string())).await?;
         Ok(FileSystemContext {
             file_system: environment.get_filesystem(),
+            _helper_paths: None,
             _server: Some(server),
         })
     } else {
-        let codex = codex_utils_cargo_bin::cargo_bin("codex")?;
-        #[cfg(target_os = "linux")]
-        let codex_linux_sandbox_exe =
-            Some(codex_utils_cargo_bin::cargo_bin("codex-linux-sandbox")?);
-        #[cfg(not(target_os = "linux"))]
-        let codex_linux_sandbox_exe = None;
-        let runtime_paths = ExecServerRuntimePaths::new(codex, codex_linux_sandbox_exe)?;
+        let helper_paths = test_codex_helper_paths()?;
+        let runtime_paths = ExecServerRuntimePaths::new(
+            helper_paths.codex_exe.clone(),
+            helper_paths.codex_linux_sandbox_exe.clone(),
+        )?;
         Ok(FileSystemContext {
             file_system: Arc::new(LocalFileSystem::with_runtime_paths(runtime_paths)),
+            _helper_paths: Some(helper_paths),
             _server: None,
         })
     }
