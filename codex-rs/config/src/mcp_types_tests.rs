@@ -246,6 +246,19 @@ fn deserialize_server_config_with_tool_filters() {
 }
 
 #[test]
+fn deserialize_server_config_with_parallel_tool_calls() {
+    let cfg: McpServerConfig = toml::from_str(
+        r#"
+            command = "echo"
+            supports_parallel_tool_calls = true
+        "#,
+    )
+    .expect("should deserialize supports_parallel_tool_calls");
+
+    assert!(cfg.supports_parallel_tool_calls);
+}
+
+#[test]
 fn deserialize_ignores_unknown_server_fields() {
     let cfg: McpServerConfig = toml::from_str(
         r#"
@@ -267,6 +280,7 @@ fn deserialize_ignores_unknown_server_fields() {
             },
             enabled: true,
             required: false,
+            supports_parallel_tool_calls: false,
             disabled_reason: None,
             startup_timeout_sec: None,
             tool_timeout_sec: None,

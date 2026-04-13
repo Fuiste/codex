@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::fmt;
 #[cfg(unix)]
@@ -1561,12 +1562,25 @@ impl JsReplManager {
             .await
             .list_all_tools()
             .await;
+        let parallel_mcp_server_names = exec
+            .turn
+            .config
+            .mcp_servers
+            .get()
+            .iter()
+            .filter_map(|(server_name, server_config)| {
+                server_config
+                    .supports_parallel_tool_calls
+                    .then_some(server_name.clone())
+            })
+            .collect::<HashSet<_>>();
 
         let router = ToolRouter::from_config(
             &exec.turn.tools_config,
             crate::tools::router::ToolRouterParams {
                 deferred_mcp_tools: None,
                 mcp_tools: Some(mcp_tools),
+                parallel_mcp_server_names,
                 discoverable_tools: None,
                 dynamic_tools: exec.turn.dynamic_tools.as_slice(),
             },
